@@ -94,6 +94,7 @@ class SourceCheckConfig:
     trust_sec: int = SOURCE_CHECK_TRUST_SEC_DEFAULT
     batch_size: int = SOURCE_CHECK_BATCH_SIZE_DEFAULT
     verify_ssl: bool = True
+    deep_check: bool = False  # <--- глубокая проверка манифеста
 
     @classmethod
     def from_app_config(cls, config: Optional[Config]
@@ -110,6 +111,7 @@ class SourceCheckConfig:
             batch_size=int(config.get('source_check_batch_size',
                                       SOURCE_CHECK_BATCH_SIZE_DEFAULT)),
             verify_ssl=bool(config.get('verify_ssl', True)),
+            deep_check=bool(config.get('check_deep_manifest', True)),
         )
 
 
@@ -561,7 +563,7 @@ class SourceUrlCheckWorker(BaseWorker):
     source_check_done = pyqtSignal(str, int, int)
     channel_checked = pyqtSignal(str, bool, str)
 
-    _CHANNEL_EMIT_EVERY = 25
+    _CHANNEL_EMIT_EVERY = 1   # <--- ИЗМЕНЕНО: обновление после каждого канала
 
     def __init__(self, source_name: str,
                  channels: List[ChannelData],
@@ -584,6 +586,7 @@ class SourceUrlCheckWorker(BaseWorker):
         self.trust_sec = int(cfg.trust_sec)
         self.batch_size = max(1, int(cfg.batch_size))
         self.verify_ssl = bool(cfg.verify_ssl)
+        self.deep_check = bool(cfg.deep_check)
         self.enable_ffprobe = bool(enable_ffprobe)
 
         self._settings_snapshot = settings_snapshot or {}
@@ -664,8 +667,6 @@ class SourceUrlCheckWorker(BaseWorker):
                 continue
             to_check.append(ch)
 
-        # FIX: total для done/прогресса = len(passed), а не
-        # len(self.channels) — «проверено X из Y» корректно.
         passed_total = len(passed)
 
         self.source_check_progress.emit(
@@ -706,7 +707,8 @@ class SourceUrlCheckWorker(BaseWorker):
                     URLUtils.check_url(
                         url, self.timeout,
                         verify_ssl=self.verify_ssl,
-                        stop_token=self._stop_token)
+                        stop_token=self._stop_token,
+                        deep_check=self.deep_check)
             except Exception as e:
                 ok, rt, msg, code, ttfb = (
                     False, 0.0,
@@ -767,9 +769,6 @@ class SourceUrlCheckWorker(BaseWorker):
 
             with pending_lock:
                 emit_counter[0] += 1
-                # FIX: эмитим также на последнем канале, чтобы
-                # маленькие плейлисты (<25) тоже получили
-                # channel_checked.
                 if (emit_counter[0] % self._CHANNEL_EMIT_EVERY == 0
                         or emit_counter[0] == len(to_check)):
                     with suppress(Exception):
@@ -840,7 +839,6 @@ class ResolutionWorker(_ResolutionScanMixin, BaseWorker):
         self._max_workers = max(
             1, min(int(max_workers), 8))
         self._timeout = max(2, int(timeout))
-        # FIX: чтобы mixin был единым
         self._queue: "queue.Queue" = queue.Queue()
         self._delay = 0.0
 
@@ -1151,7 +1149,6 @@ class EPGMetadataApplyWorker(BaseWorker):
     def _execute(self):
         total = len(self._channels)
         if not self.epg_db.has_channel_info:
-            # FIX: прогресс эмитим даже при пустом EPG
             self.progress.emit(
                 total, total, "EPG-метаданные: EPG не загружен")
             self.applied.emit(0, [])

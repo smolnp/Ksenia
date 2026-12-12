@@ -402,7 +402,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(
             f"Ksenia M3U Editor {APP_VERSION}")
         self.resize(1400, 900)
-        # FIX: иконка окна (заголовок + панель задач)
         _icon_path = os.path.join(_get_app_dir(), 'assets',
                                   'ksenia.ico')
         if os.path.exists(_icon_path):
@@ -670,17 +669,6 @@ class MainWindow(QMainWindow):
             del_ch, "Без групп",
             partial(self._with_tab,
                     'delete_channels_without_groups'))
-        cm.addSeparator()
-        res_menu = cm.addMenu("🎬 Определить разрешение (ffprobe)")
-        self._add_action(
-            res_menu, "Текущего канала",
-            partial(self._with_tab, '_detect_resolution_current'))
-        self._add_action(
-            res_menu, "Выбранных каналов",
-            partial(self._with_tab, '_detect_resolution_selected'))
-        self._add_action(
-            res_menu, "Всех каналов со ссылками",
-            partial(self._with_tab, '_detect_resolution_all'))
         cm.addSeparator()
         self._add_action(cm, "Сравнить плейлисты...",
                          self._show_compare)
@@ -1859,6 +1847,35 @@ class MainWindow(QMainWindow):
             with suppress(TypeError, RuntimeError):
                 sig.disconnect(slot)
 
+    def _stop_tab_workers(self, tab: PlaylistTab) -> None:
+        """Останавливает все фоновые воркеры вкладки и ждёт их
+        завершения (с таймаутом), чтобы процесс приложения
+        мог закрыться и терминал не оставался висеть."""
+        worker_attrs = (
+            '_src_check_worker',
+            '_bg_resolution_worker',
+            '_epg_meta_worker',
+            '_epg_worker',
+            '_replacement_worker',
+            '_resolution_worker',
+        )
+        for attr in worker_attrs:
+            w = getattr(tab, attr, None)
+            if w is None:
+                continue
+            try:
+                if hasattr(w, 'isRunning') and w.isRunning():
+                    with suppress(Exception):
+                        w.stop()
+                    with suppress(Exception):
+                        w.wait(2000)
+            except Exception:
+                logger.exception("stop worker %s", attr)
+            with suppress(Exception):
+                setattr(tab, attr, None)
+        with suppress(Exception):
+            tab._resolution_timer.stop()
+
     def closeEvent(self, event):
         if self._playlist_creation_stop is not None:
             with suppress(Exception):
@@ -1902,6 +1919,11 @@ class MainWindow(QMainWindow):
             elif r == 'cancel':
                 event.ignore()
                 return
+
+        # <--- ОСТАНОВКА ВСЕХ ВОРКЕРОВ, ЧТОБЫ ТЕРМИНАЛ ЗАКРЫЛСЯ -->
+        for tab in list(self.tabs.values()):
+            with suppress(Exception):
+                self._stop_tab_workers(tab)
 
         for tab in self.tabs.values():
             tab.disconnect_signals()

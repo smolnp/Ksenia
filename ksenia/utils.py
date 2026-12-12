@@ -308,12 +308,49 @@ class URLUtils:
         return StatusText.NON_VIDEO_CONTENT
 
     @staticmethod
+    def _read_bounded(resp, max_bytes: int, timeout: float,
+                      stop_token: Optional['_StopToken'] = None) -> bytes:
+        """Чтение первых N байт тела с дедлайном.
+
+        Адаптировано из монолита под requests.Session.get(stream=True).
+        Ограничивает время чтения, чтобы не зависнуть на медленном
+        или бесконечном потоке.
+        """
+        chunks: list[bytes] = []
+        total = 0
+        deadline = time.perf_counter() + max(1.0, float(timeout) * 0.5)
+        while total < max_bytes:
+            if cancelled(stop_token):
+                break
+            rem = deadline - time.perf_counter()
+            if rem <= 0:
+                break
+            try:
+                if hasattr(resp, 'raw') and hasattr(resp.raw, '_sock'):
+                    resp.raw._sock.settimeout(max(0.2, rem))
+            except Exception:
+                pass
+            try:
+                part = next(
+                    resp.iter_content(chunk_size=min(1024,
+                                                     max_bytes - total)),
+                    None)
+            except Exception:
+                break
+            if not part:
+                break
+            chunks.append(part)
+            total += len(part)
+        return b"".join(chunks)
+
+    @staticmethod
     def _check_url_once(
             url: str, timeout: int, verify_ssl: bool,
             user_agent: str = "",
             referrer: str = "",
             extra_headers=None,
             stop_token: Optional['_StopToken'] = None,
+            deep_check: bool = False,
     ) -> Tuple[Optional[bool], Optional[float], str,
                Optional[int], Optional[float], Optional[str]]:
         """P0.5: TTFB измеряется после первого байта тела.
@@ -360,10 +397,37 @@ class URLUtils:
                         return (False, rt,
                                 f"HTTP {code} ({ct[:60]})",
                                 code, None, None)
+
+                    # --- DEEP CHECK: HTML вместо потока / битый манифест ---
+                    if deep_check:
+                        raw_sample = URLUtils._read_bounded(
+                            r, 2048, timeout, stop_token)
+                        text_sample = raw_sample.decode(
+                            'utf-8', errors='ignore')
+                        is_m3u = (url.lower().endswith((".m3u8", ".m3u"))
+                                  or "m3u8" in url.lower())
+                        if ("text/html" in ct.lower()
+                                and "#EXT" not in text_sample):
+                            rt = time.time() - start
+                            return (False, rt,
+                                    "HTML-страница (не поток)",
+                                    code, None, None)
+                        if is_m3u and "#EXT" not in text_sample:
+                            rt = time.time() - start
+                            return (False, rt,
+                                    "Некорректный манифест",
+                                    code, None, None)
+                    # ---------------------------------------------------
+
                     # P0.5: читаем первый чанк, чтобы измерить TTFB
                     try:
-                        chunk = next(
-                            r.iter_content(chunk_size=1024), None)
+                        if deep_check:
+                            # После deep_check первый чанк уже прочитан;
+                            # избегаем повторного чтения на маленьких телах
+                            chunk = b'ok'
+                        else:
+                            chunk = next(
+                                r.iter_content(chunk_size=1024), None)
                     except Exception:
                         chunk = None
                     # TTFB = время до первого байта тела
@@ -506,6 +570,7 @@ class URLUtils:
                   retries: int = 0,
                   retry_delay: float = 0.0,
                   try_repair: bool = False,
+                  deep_check: bool = False,
                   ) -> Tuple[Optional[bool], Optional[float], str,
                               Optional[int], Optional[float],
                               Optional[str]]:
@@ -519,7 +584,7 @@ class URLUtils:
         last = URLUtils._check_url_once(
             url, timeout, vs, user_agent=user_agent,
             referrer=referrer, extra_headers=extra_headers,
-            stop_token=stop_token)
+            stop_token=stop_token, deep_check=deep_check)
         ok, _rt, msg, code, _ttfb, _ = last
         if ok is True or code in (403, 404) or retries == 0:
             return last
@@ -534,7 +599,7 @@ class URLUtils:
                 url, timeout, vs,
                 user_agent=user_agent, referrer=referrer,
                 extra_headers=extra_headers,
-                stop_token=stop_token)
+                stop_token=stop_token, deep_check=deep_check)
             ok, _rt, msg, code, _ttfb, _ = result
             if ok is True or code in (403, 404):
                 return result

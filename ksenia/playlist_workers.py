@@ -7,7 +7,7 @@ from __future__ import annotations
 import queue
 from contextlib import suppress
 from datetime import datetime
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QInputDialog, QLineEdit
@@ -22,7 +22,8 @@ from plural_ru import channels_word, links_word
 from workers import (
     BackgroundResolutionWorker,
     EPGLoaderWorker, EPGMetadataApplyWorker,
-    LinkReplacementWorker, ResolutionWorker)
+    LinkReplacementWorker, ResolutionWorker,
+    SourceCheckConfig, SourceUrlCheckWorker)
 
 
 def resolve_epg_urls_for_load(tab) -> Optional[List[str]]:
@@ -413,7 +414,6 @@ def check_urls_async(tab, channels: List[ChannelData]):
                 return
             to_check = to_check[:limit]
 
-    from workers import SourceUrlCheckWorker, SourceCheckConfig
     settings = tab.core.get_replacement_settings()
     w = tab.parent_window
     if w is not None:
@@ -421,15 +421,19 @@ def check_urls_async(tab, channels: List[ChannelData]):
             f"⏳ Проверка ссылок: {len(to_check)} каналов")
 
     timeout = max(int(settings.check_timeout or 3), 3)
-    check_cfg = SourceCheckConfig.from_app_config(
-        tab.core.config)
+
+    cfg = SourceCheckConfig.from_app_config(tab.core.config)
     check_cfg = SourceCheckConfig(
-        max_workers=check_cfg.max_workers,
+        max_workers=cfg.max_workers,
         timeout=timeout,
         trust_sec=0,
-        batch_size=check_cfg.batch_size,
-        verify_ssl=check_cfg.verify_ssl,
+        batch_size=cfg.batch_size,
+        verify_ssl=cfg.verify_ssl,
+        deep_check=cfg.deep_check,
     )
+    enable_ffprobe = bool(tab.core.config.get(
+        'check_ffprobe_on_verify', True))
+
     settings_snapshot = tab.core._build_settings_snapshot()
     try:
         bl_index = tab.core.blacklist_manager.build_index()
@@ -445,9 +449,25 @@ def check_urls_async(tab, channels: List[ChannelData]):
         stop_token=None,
         settings_snapshot=settings_snapshot,
         blacklist_index=bl_index,
-        enable_ffprobe=False,
+        enable_ffprobe=enable_ffprobe,
     )
     tab._src_check_worker = worker
+
+    # <--- ИЗМЕНЕНО: индекс name -> channel для быстрого поиска
+    # при on_channel_checked (эмитится после каждого канала) -->
+    by_name: Dict[str, ChannelData] = {}
+    for ch in to_check:
+        by_name.setdefault(ch.meta.name or "", ch)
+
+    def on_channel_checked(name, alive, channel_name):
+        if not _is_qobject_valid(tab):
+            return
+        ch = by_name.get(channel_name)
+        if ch is None:
+            return
+        row = tab.model.row_of_uid(ch.uid)
+        if row >= 0:
+            tab.model.refresh_row(row)
 
     def on_progress(name, cur, tot):
         w2 = tab.parent_window
@@ -467,8 +487,9 @@ def check_urls_async(tab, channels: List[ChannelData]):
             tab.undo_manager.save_state(
                 tab.all_channels, "Проверка ссылок")
         tab.sync_to_core()
+        # Пересобираем модель — на случай, если менялся набор колонок
         with tab._suppress_save():
-            tab.model.refresh_all()
+            tab.model.set_channels(tab.all_channels)
         tab.core.bump_tab_revision(tab.tab_id)
         tab.update_info()
         info_box(
@@ -478,8 +499,6 @@ def check_urls_async(tab, channels: List[ChannelData]):
             f"Не работают: {total - working} | "
             f"Всего проверено: {total}",
             "Проверка ссылок")
-        if not worker.is_stopped():
-            start_background_resolution(tab, to_check)
 
     def on_error(msg):
         if getattr(tab, '_src_check_worker', None) is worker:
@@ -490,6 +509,7 @@ def check_urls_async(tab, channels: List[ChannelData]):
         if _is_qobject_valid(tab):
             error_box(tab, msg, "Ошибка проверки")
 
+    worker.channel_checked.connect(on_channel_checked)
     worker.source_check_progress.connect(on_progress)
     worker.source_check_done.connect(on_done)
     worker.error.connect(on_error)

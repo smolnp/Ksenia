@@ -518,6 +518,13 @@ GENERAL_SPEC: List[Tuple[str, str, str, Dict[str, Any],
      "spin", {"range": (0, 720), "suffix": " ч"},
      "check",
      "Проверять все ссылки в фоне каждые (0 = не проверять):"),
+    # <--- НОВЫЕ ПАРАМЕТРЫ ПРОВЕРКИ -->
+    ("deep_check_manifest_check", "check_deep_manifest", "check",
+     {}, "check",
+     "Глубокая проверка манифеста (HTML vs поток, битый m3u8)"),
+    ("ffprobe_on_verify_check", "check_ffprobe_on_verify", "check",
+     {}, "check",
+     "Определять разрешение (ffprobe) при проверке ссылок"),
 ]
 
 
@@ -541,9 +548,9 @@ class GeneralSettingsDialog(BaseDialog):
         self._add_path_row(
             external_form, "ffprobe_path_edit",
             "Путь к ffprobe:",
-            "Кнопка «Определить разрешение» требует ffprobe. "
-            "Если ffprobe не в PATH — укажите путь к файлу "
-            "или папке с ним. Пусто = искать в PATH.",
+            "Проверка ссылок с определением разрешения требует "
+            "ffprobe. Если ffprobe не в PATH — укажите путь к "
+            "файлу или папке с ним. Пусто = искать в PATH.",
             self._browse_ffprobe)
         self._add_path_row(
             external_form, "mpv_path_edit",
@@ -579,6 +586,14 @@ class GeneralSettingsDialog(BaseDialog):
                     check_form.addRow(widget)
                 else:
                     check_form.addRow(label or "", widget)
+
+        # <--- ИЗМЕНЕНО: подсказка про новые опции проверки -->
+        check_form.addRow(hint_label(
+            "Глубокая проверка манифеста отсекает HTML-страницы "
+            "и битые m3u8 (канал сразу помечается как нерабочий).\n\n"
+            "Определение разрешения через ffprobe замедляет "
+            "проверку (отдельный сетевой запрос на канал), но "
+            "сразу заполняет колонку «Разрешение»."))
 
         main_w.setLayout(main_form)
         external_w.setLayout(external_form)

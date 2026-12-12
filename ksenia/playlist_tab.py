@@ -99,7 +99,7 @@ from plural_ru import (
 from workers import (
     BackgroundResolutionWorker,
     EPGLoaderWorker, EPGMetadataApplyWorker,
-    LinkReplacementWorker, ResolutionWorker)
+    LinkReplacementWorker)
 
 
 OK_CANCEL_BB = (QDialogButtonBox.StandardButton.Ok |
@@ -143,7 +143,6 @@ class PlaylistTab(QWidget):
         self._epg_meta_worker: Optional[EPGMetadataApplyWorker] = None
         self._epg_meta_generation = 0
         self._src_check_worker = None
-        self._resolution_worker: Optional[ResolutionWorker] = None
 
         self._bg_resolution_worker: Optional[
             BackgroundResolutionWorker] = None
@@ -582,7 +581,7 @@ class PlaylistTab(QWidget):
     def _stop_workers(self):
         for attr in ('_epg_meta_worker', '_epg_worker',
                      '_replacement_worker', '_src_check_worker',
-                     '_resolution_worker', '_bg_resolution_worker'):
+                     '_bg_resolution_worker'):
             w = getattr(self, attr, None)
             if w is None:
                 continue
@@ -1298,141 +1297,6 @@ class PlaylistTab(QWidget):
                                       parent=self)
         dlg.exec()
 
-    def _detect_resolution_current(self):
-        ch = self.current_channel
-        if ch is None:
-            info_box(self, "Не выбран канал.")
-            return
-        if not ch.has_valid_url:
-            info_box(self, "У канала нет ссылки.")
-            return
-        self._detect_resolution_for([ch])
-
-    def _detect_resolution_for(self,
-                                channels: List[ChannelData]):
-        if not _is_qobject_valid(self):
-            return
-        targets = [ch for ch in channels if ch.has_valid_url]
-        if not targets:
-            info_box(self, "Нет каналов со ссылками "
-                            "для определения разрешения.")
-            return
-        if (self._resolution_worker is not None
-                and self._resolution_worker.isRunning()):
-            info_box(self, "Определение разрешения уже идёт.")
-            return
-
-        from ffprobe_utils import is_ffprobe_available
-        if not is_ffprobe_available():
-            info_box(
-                self,
-                "ffprobe не найден.\n\n"
-                "Укажите путь в «Настройки → Общие → "
-                "Внешние приложения → Путь к ffprobe» "
-                "или установите FFmpeg:\n"
-                "• Debian/Ubuntu: sudo apt install ffmpeg\n"
-                "• Fedora: sudo dnf install ffmpeg\n"
-                "• Arch: sudo pacman -S ffmpeg\n"
-                "• Windows: https://ffmpeg.org/download.html\n\n"
-                "Разрешение недоступно, остальные функции "
-                "работают как обычно.",
-                "ffprobe недоступен")
-            return
-
-        w = self.parent_window
-        if w is not None:
-            w.set_action(
-                f"⏳ ffprobe: {len(targets)} каналов")
-            w.show_progress(0, len(targets),
-                            "ffprobe: определение…")
-
-        worker = ResolutionWorker(targets)
-        self._resolution_worker = worker
-
-        uid_map: Dict[int, ChannelData] = {
-            ch.uid: ch for ch in targets}
-
-        def on_resolution(uid: int, res: str):
-            ch = uid_map.get(uid)
-            if ch is None or not _is_qobject_valid(self):
-                return
-            ch.status.resolution = res
-            try:
-                row = self.model.row_of_uid(uid)
-                if row >= 0:
-                    self.model.refresh_row(row)
-            except Exception:
-                logger.exception("refresh_row после ffprobe")
-
-        def on_progress(value: int, total: int, text: str):
-            w2 = self.parent_window
-            if w2 is not None:
-                w2.show_progress(value, max(1, total), text)
-
-        def on_done():
-            if self._resolution_worker is worker:
-                self._resolution_worker = None
-            w2 = self.parent_window
-            if w2 is not None:
-                w2.hide_progress()
-            if _is_qobject_valid(self):
-                with self._suppress_save():
-                    self._rebuild_model_safely(
-                        preserve_selection=True)
-                self.update_info()
-
-        def on_error(msg: str):
-            if self._resolution_worker is worker:
-                self._resolution_worker = None
-            w2 = self.parent_window
-            if w2 is not None:
-                w2.hide_progress()
-            if _is_qobject_valid(self):
-                error_box(self, msg, "ffprobe")
-
-        worker.resolution_ready.connect(
-            on_resolution, Qt.ConnectionType.QueuedConnection)
-        worker.progress.connect(
-            on_progress, Qt.ConnectionType.QueuedConnection)
-        worker.worker_done.connect(
-            on_done, Qt.ConnectionType.QueuedConnection)
-        worker.error.connect(
-            on_error, Qt.ConnectionType.QueuedConnection)
-        worker.start()
-
-    def _detect_resolution_for_row(self, row: int):
-        ch = self.channel_for_row(row)
-        if ch is None or not ch.has_valid_url:
-            info_box(self, "У канала нет ссылки.")
-            return
-        self._detect_resolution_for([ch])
-
-    def _detect_resolution_selected(self):
-        if not self.selected_channels:
-            info_box(self, "Не выбрано ни одного канала.")
-            return
-        with_urls = [ch for ch in self.selected_channels
-                     if ch.has_valid_url]
-        if not with_urls:
-            info_box(self, "У выбранных каналов нет ссылок.")
-            return
-        self._detect_resolution_for(with_urls)
-
-    def _detect_resolution_all(self):
-        with_urls = [ch for ch in self.all_channels
-                     if ch.has_valid_url]
-        if not with_urls:
-            info_box(self, "Нет каналов со ссылками.")
-            return
-        if not confirm(
-                self,
-                f"Определить разрешение у {len(with_urls)} "
-                f"{channels_word(len(with_urls))}?\n\n"
-                f"Это может занять время: ffprobe делает "
-                f"отдельный сетевой запрос на канал."):
-            return
-        self._detect_resolution_for(with_urls)
-
     def disconnect_signals(self):
         try:
             self.player_controller.close_dialog()
@@ -1441,7 +1305,7 @@ class PlaylistTab(QWidget):
 
         for attr in ('_replacement_worker', '_epg_worker',
                      '_epg_meta_worker', '_src_check_worker',
-                     '_resolution_worker', '_bg_resolution_worker'):
+                     '_bg_resolution_worker'):
             w = getattr(self, attr, None)
             if w is None:
                 continue

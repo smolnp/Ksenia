@@ -678,10 +678,7 @@ def build_single_row_menu(tab, menu: QMenu, row: int):
     menu.addAction(make_action(
         menu, "Заменить ссылку из источников...",
         lambda r=row: tab.replace_single_link(r)))
-    if ch and ch.has_valid_url:
-        menu.addAction(make_action(
-            menu, "🎬 Определить разрешение (ffprobe)",
-            lambda r=row: tab._detect_resolution_for_row(r)))
+    # <--- УДАЛЕНО: "🎬 Определить разрешение (ffprobe)" -->
     menu.addSeparator()
     menu.addAction(make_action(
         menu, "Удалить канал",
@@ -724,10 +721,7 @@ def build_multi_row_menu(tab, menu: QMenu, rows: Set[int]):
         menu, f"Добавить в чёрный список каналов ({cnt})",
         tab._add_selected_to_blacklist))
     menu.addSeparator()
-    menu.addAction(make_action(
-        menu, f"🎬 Определить разрешение ({cnt})...",
-        tab._detect_resolution_selected))
-    menu.addSeparator()
+    # <--- УДАЛЕНО: "🎬 Определить разрешение ({cnt})..." -->
     menu.addAction(make_action(
         menu, f"Удалить битые ссылки ({cnt})",
         tab._remove_selected_broken_urls))
@@ -737,10 +731,7 @@ def build_multi_row_menu(tab, menu: QMenu, rows: Set[int]):
 
 
 def build_empty_menu(tab, menu: QMenu):
-    menu.addAction(make_action(
-        menu, "🎬 Определить разрешение у всех...",
-        tab._detect_resolution_all))
-    menu.addSeparator()
+    # <--- УДАЛЕНО: "🎬 Определить разрешение у всех..." -->
     menu.addAction(make_action(menu, "Новый канал",
                                 tab._new_channel))
     menu.addAction(make_action(menu, "Вставить канал",

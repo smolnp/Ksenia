@@ -139,6 +139,9 @@ class Config:
         'last_auto_check_ts': 0.0,
         'column_widths': {},
         'language': 'ru',
+        # <--- НОВЫЕ КЛЮЧИ ПРОВЕРКИ -->
+        'check_deep_manifest': True,
+        'check_ffprobe_on_verify': True,
     }
 
     _RENAMES = {

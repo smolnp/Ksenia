@@ -50,6 +50,27 @@ def _resolution_sort(ch: ChannelData) -> Any:
             ch.status.resolution or "")
 
 
+def _latency_value(ch: ChannelData) -> str:
+    """Задержка: TTFB в мс, иначе link_response_time * 1000."""
+    ttfb = ch.status.ttfb_ms
+    if ttfb is not None:
+        return f"{int(ttfb)} ms"
+    rt = ch.status.link_response_time
+    if rt is not None:
+        return f"{int(rt * 1000)} ms"
+    return "—"
+
+
+def _latency_sort(ch: ChannelData) -> Any:
+    ttfb = ch.status.ttfb_ms
+    if ttfb is not None:
+        return (0, float(ttfb))
+    rt = ch.status.link_response_time
+    if rt is not None:
+        return (0, float(rt) * 1000.0)
+    return (1, 0.0)
+
+
 ALL_COLUMNS: List[ColumnSpec] = [
     ColumnSpec(
         key="index",
@@ -123,16 +144,29 @@ ALL_COLUMNS: List[ColumnSpec] = [
         min_width=200,
         stretch=True,
     ),
+    # --- КОЛОНКА "КАЧЕСТВО" ---
     ColumnSpec(
         key="resolution",
         title="Качество",
-        weight=COLUMN_OPTIONAL,
+        weight=COLUMN_CORE,
         get_value=_resolution_value,
         sort_key=_resolution_sort,
         editable=False,
         alignment="center",
         min_width=80,
     ),
+    # --- КОЛОНКА "ЗАДЕРЖКА" ---
+    ColumnSpec(
+        key="latency",
+        title="Задержка",
+        weight=COLUMN_CORE,
+        get_value=_latency_value,
+        sort_key=_latency_sort,
+        editable=False,
+        alignment="center",
+        min_width=80,
+    ),
+    # КОЛОНКА "РЕЗУЛЬТАТ" УДАЛЕНА
 ]
 
 
@@ -155,12 +189,8 @@ def columns_for_channels(
                 continue
             if spec.key in ("tvg_id", "logo"):
                 result.append(spec)
-            elif spec.key == "resolution":
-                if spec.key in user_keys:
-                    result.append(spec)
-                elif any(ch.status.resolution for ch in channels):
-                    result.append(spec)
             elif spec.key in user_keys:
+                # Пользователь явно включил — показываем всегда
                 result.append(spec)
             elif any(spec.get_value(ch) for ch in channels):
                 result.append(spec)

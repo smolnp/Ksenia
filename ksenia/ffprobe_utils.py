@@ -24,6 +24,11 @@
   HLS-мастер-плейлист может содержать несколько вариантов
   качества. Читаем ВСЕ видеопотоки и выбираем с максимальным
   разрешением.
+
+Отмена: если передан stop_token и он взведён, процесс
+ffprobe убивается (terminate → kill), функция возвращает
+(None, "cancelled"). Это позволяет главному окну закрываться
+мгновенно, не дожидаясь таймаутов ffprobe.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from typing import Dict, List, Optional, Tuple
 
 from constants import (
@@ -266,8 +272,13 @@ def get_stream_resolution(
         timeout: int = FFPROBE_TIMEOUT_SEC,
         user_agent: str = "",
         extra_headers: Optional[Dict[str, str]] = None,
+        stop_token=None,
 ) -> Tuple[Optional[str], str]:
-    """Возвращает (разрешение, ошибка). Не бросает исключений."""
+    """Возвращает (разрешение, ошибка). Не бросает исключений.
+
+    При взведённом stop_token процесс ffprobe убивается
+    (terminate → kill) и функция возвращает (None, "cancelled").
+    """
     if not url or not url.strip():
         return None, "empty url"
     if _is_denied_scheme(url):
@@ -281,25 +292,37 @@ def get_stream_resolution(
         user_agent=user_agent,
         extra_headers=extra_headers,
     )
+    proc = None
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=max(1, int(timeout)),
-            check=False,
             shell=False,
             env=_safe_env(),
             **_no_window_kwargs(),
         )
-        if result.returncode != 0:
-            err = (result.stderr or "").strip()[:200]
+        deadline = time.time() + max(1, int(timeout))
+        while proc.poll() is None:
+            if stop_token is not None and stop_token.is_set():
+                _terminate_proc(proc)
+                return None, "cancelled"
+            if time.time() > deadline:
+                _terminate_proc(proc)
+                logger.warning("ffprobe timeout для %s", url[:80])
+                return None, "timeout"
+            time.sleep(0.05)
+
+        stdout, stderr = proc.communicate()
+        if proc.returncode != 0:
+            err = (stderr or "").strip()[:200]
             logger.debug(
                 "ffprobe failed (rc=%d) для %s: %s",
-                result.returncode, url[:80], err)
-            return None, err or f"rc={result.returncode}"
+                proc.returncode, url[:80], err)
+            return None, err or f"rc={proc.returncode}"
         try:
-            data = json.loads(result.stdout or "{}")
+            data = json.loads(stdout or "{}")
         except json.JSONDecodeError:
             logger.debug("ffprobe invalid JSON для %s", url[:80])
             return None, "invalid json"
@@ -313,12 +336,33 @@ def get_stream_resolution(
             "ffprobe: %s → %dx%d (из %d потоков)",
             url[:80], w, h, len(streams))
         return normalize_resolution(w, h), ""
-    except subprocess.TimeoutExpired:
-        logger.warning("ffprobe timeout для %s", url[:80])
-        return None, "timeout"
     except FileNotFoundError:
         logger.warning("ffprobe исчез между поиском и запуском")
         return None, "ffprobe not found"
     except Exception as e:
         logger.exception("ffprobe error для %s", url[:80])
         return None, str(e)[:200]
+    finally:
+        if proc is not None and proc.poll() is None:
+            _terminate_proc(proc)
+
+
+def _terminate_proc(proc: subprocess.Popen) -> None:
+    """Мягко завершает процесс; если не получилось — убивает."""
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=0.5)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=0.5)
+    except Exception:
+        pass
